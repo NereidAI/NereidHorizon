@@ -6,8 +6,12 @@ Bundled PostgreSQL, dedicated to the BFF. A StatefulSet (not a Deployment)
 guarantees one writer bound to one stable PVC for the data directory. The BFF
 runs its schema migration against this database at startup; it must never point
 at the Exchange's own PostgreSQL (incompatible `users` table shapes).
+
+Rendered only for postgres.mode=bundled. In cnpg mode the equivalent Service
+name is provided by an ExternalName alias in cnpg-postgres.yaml so the BFF
+DATABASE_URL and its pg_isready initContainer stay identical across modes.
 */ -}}
-{{- if .Values.postgres.enabled }}
+{{- if and .Values.postgres.enabled (eq .Values.postgres.mode "bundled") }}
 apiVersion: v1
 kind: Service
 metadata:
