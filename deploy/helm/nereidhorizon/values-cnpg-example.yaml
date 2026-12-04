@@ -29,9 +29,9 @@ postgres:
       schedule: "0 0 3 * * *"
       retentionPolicy: "30d"
       s3:
-        destinationPath: "s3://pgbackrest/nereidhorizon"
+        destinationPath: "s3://backup-bucket/nereidhorizon"
         # Non-AWS S3 endpoints (MinIO, SeaweedFS) require an explicit URL.
-        endpointURL: "http://seaweedfs-s3.nereidforge.svc.cluster.local:8333"
+        endpointURL: "http://minio.storage.svc.cluster.local:9000"
         region: "us-east-1"
         # Name of an existing Secret in this namespace.
         credentialsSecret: "pg-backup-s3"
