@@ -1,0 +1,123 @@
+{{- /*
+Copyright (C) 2026 NereidAI
+SPDX-License-Identifier: Apache-2.0
+
+CloudNativePG placement for the BFF database (postgres.mode=cnpg). Renders:
+  1. A basic-auth Secret consumed by the Cluster's initdb bootstrap.
+  2. The CNPG Cluster itself (streaming replicas on node-local storage).
+  3. An ExternalName Service aliasing the bundled Service name
+     (<fullname>-postgres) to the Cluster read-write Service, so the BFF
+     DATABASE_URL and its pg_isready initContainer work unchanged.
+  4. An optional ScheduledBackup plus the Cluster-side pgBackRest config.
+
+The CNPG operator is a cluster-wide prerequisite; this chart only renders the
+operand resources, mirroring the NereidIdentity chart's ownership split.
+*/ -}}
+{{- if and .Values.postgres.enabled (eq .Values.postgres.mode "cnpg") -}}
+{{- $cnpg := .Values.postgres.cnpg -}}
+{{- $backup := $cnpg.backup -}}
+{{- if $backup.enabled -}}
+{{- if not $backup.s3.destinationPath -}}
+{{- fail "postgres.cnpg.backup.enabled requires s3.destinationPath (e.g. s3://bucket/prefix)" -}}
+{{- end -}}
+{{- if not $backup.s3.credentialsSecret -}}
+{{- fail "postgres.cnpg.backup.enabled requires s3.credentialsSecret: the name of an existing Secret with the S3 access keys" -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Resolve the same password secret.yaml writes into the release Secret,
+     so CNPG bootstrap and DATABASE_URL always agree. */ -}}
+{{- $pgPassword := .Values.postgres.auth.password -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (include "nereidhorizon.fullname" .) | default dict -}}
+{{- if and (not $pgPassword) $existing.data -}}
+{{- $pgPassword = index $existing.data "postgres-password" | b64dec -}}
+{{- else if not $pgPassword -}}
+{{- $pgPassword = randAlphaNum 24 -}}
+{{- end -}}
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "nereidhorizon.fullname" . }}-pg-credentials
+  labels:
+    {{- include "nereidhorizon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+type: kubernetes.io/basic-auth
+stringData:
+  username: {{ .Values.postgres.auth.username | quote }}
+  password: {{ $pgPassword | quote }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $cnpg.clusterName }}
+  labels:
+    {{- include "nereidhorizon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  instances: {{ $cnpg.instances }}
+  imageName: {{ $cnpg.imageName | quote }}
+  storage:
+    size: {{ .Values.postgres.persistence.size | quote }}
+    storageClass: {{ .Values.postgres.persistence.storageClass | quote }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.postgres.auth.database | quote }}
+      owner: {{ .Values.postgres.auth.username | quote }}
+      secret:
+        name: {{ include "nereidhorizon.fullname" . }}-pg-credentials
+  {{- if $backup.enabled }}
+  # pgBackRest against S3-compatible object storage. WAL archiving starts
+  # once the Cluster is ready; the companion ScheduledBackup drives full
+  # backups. Credentials are referenced from an operator-managed Secret by
+  # name, never embedded in values.
+  backup:
+    barmanObjectStore:
+      destinationPath: {{ $backup.s3.destinationPath | quote }}
+      {{- with $backup.s3.endpointURL }}
+      endpointURL: {{ . | quote }}
+      {{- end }}
+      s3Credentials:
+        accessKeyId:
+          name: {{ $backup.s3.credentialsSecret }}
+          key: {{ $backup.s3.accessKeyIdKey }}
+        secretAccessKey:
+          name: {{ $backup.s3.credentialsSecret }}
+          key: {{ $backup.s3.secretAccessKeyKey }}
+      wal:
+        maxParallel: {{ $backup.wal.maxParallel }}
+      data:
+        compression: {{ $backup.data.compression }}
+        jobs: {{ $backup.data.jobs }}
+    retentionPolicy: {{ $backup.retentionPolicy | quote }}
+  {{- end }}
+---
+# Keep the historical Service name (<fullname>-postgres) resolvable. The BFF
+# release Secret renders DATABASE_URL against this name in both modes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nereidhorizon.postgresSvcName" . }}
+  labels:
+    {{- include "nereidhorizon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  type: ExternalName
+  externalName: {{ printf "%s-rw.%s.svc.cluster.local" $cnpg.clusterName .Release.Namespace }}
+{{- if $backup.enabled }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ include "nereidhorizon.fullname" . }}-pg-backup
+  labels:
+    {{- include "nereidhorizon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  schedule: {{ $backup.schedule | quote }}
+  backupOwnerReference: self
+  target: primary
+  cluster:
+    name: {{ $cnpg.clusterName }}
+{{- end }}
+{{- end }}

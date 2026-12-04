@@ -91,3 +91,32 @@ jobs:
         run: node --check server/index.cjs && node --check server/sign-utils.cjs && node --check server/ns.cjs && node --check server/oidc.cjs
       - name: Backend unit tests
         run: node --test server/ns.test.cjs
+
+  # Chart gate: lint plus one render per database placement mode, so neither
+  # the bundled StatefulSet path nor the CNPG overlay can regress silently.
+  # No cluster access is needed; lookup-based password reuse is inert under
+  # `helm template` and exercises the random-generation fallback instead.
+  helm-chart:
+    name: Helm lint & render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.18.3
+      - name: Lint chart
+        run: helm lint deploy/helm/nereidhorizon
+      - name: Render bundled mode (default StatefulSet)
+        run: helm template nereidhorizon deploy/helm/nereidhorizon >/dev/null
+      - name: Render cnpg mode (CloudNativePG overlay)
+        run: helm template nereidhorizon deploy/helm/nereidhorizon --namespace nereidhorizon -f deploy/helm/nereidhorizon/values-cnpg-example.yaml >/dev/null
+      - name: Fail fast on incomplete backup configuration
+        run: |
+          if helm template nereidhorizon deploy/helm/nereidhorizon \
+              --set postgres.mode=cnpg \
+              --set postgres.cnpg.backup.enabled=true \
+              --set postgres.cnpg.backup.s3.credentialsSecret=pg-backup-s3 >/dev/null 2>&1; then
+            echo "::error::expected render failure when backup is enabled without s3.destinationPath"
+            exit 1
+          fi

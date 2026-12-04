@@ -1,0 +1,42 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+#
+# CloudNativePG placement for the BFF database, layered on top of the site
+# values file:
+#
+#   helm upgrade nereidhorizon deploy/helm/nereidhorizon \
+#     --namespace nereidhorizon \
+#     -f <site-values.yaml> -f values-cnpg-example.yaml
+#
+# Migration from the bundled StatefulSet is a logical dump/restore: the BFF
+# database is small. pg_dump the bundled instance first, switch modes, then
+# pg_restore into the CNPG primary before letting the backend start. The BFF
+# DATABASE_URL service name is preserved by an ExternalName alias, so no
+# application wiring changes.
+#
+# Prerequisite (operator-owned, never rendered by this chart): create the
+# credentials Secret in the release namespace first.
+#
+#   kubectl create secret generic pg-backup-s3 -n nereidhorizon \
+#     --from-literal=ACCESS_KEY_ID=... \
+#     --from-literal=ACCESS_SECRET_KEY=...
+postgres:
+  mode: cnpg
+  cnpg:
+    instances: 3
+    backup:
+      enabled: true
+      schedule: "0 0 3 * * *"
+      retentionPolicy: "30d"
+      s3:
+        destinationPath: "s3://backup-bucket/nereidhorizon"
+        # Non-AWS S3 endpoints (MinIO, SeaweedFS) require an explicit URL.
+        endpointURL: "http://minio.storage.svc.cluster.local:9000"
+        region: "us-east-1"
+        # Name of an existing Secret in this namespace.
+        credentialsSecret: "pg-backup-s3"
+      wal:
+        maxParallel: 4
+      data:
+        compression: gzip
+        jobs: 2
