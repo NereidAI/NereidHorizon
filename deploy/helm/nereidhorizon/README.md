@@ -55,3 +55,16 @@ application change:
   than one replica.
 - Recovery uses the Cluster `bootstrap.recovery` flow against the same object
   store; schedule periodic restore drills — untested backups are not backups.
+
+## Operational follow-ups
+
+- **Rollback PVC removal (after the first successful restore drill, target
+  2026-12-10):** the bundled StatefulSet's PVC
+  `data-nereidhorizon-postgres-0` (8Gi, local-path) is retained unmounted as
+  the rollback lever. Before deleting it, move the pre-migration logical dump
+  from the ops machine (`/tmp/opencode/nereidhorizon-pre-cnpg.dump`) onto
+  persistent storage; only then remove the PVC.
+- **Barman Cloud Plugin migration (before CNPG 1.31):** the current
+  `barmanObjectStore` configuration moves to the Barman Cloud Plugin
+  architecture. Track and execute it together with the cluster-wide CNPG
+  upgrade, not as a product-local change.
